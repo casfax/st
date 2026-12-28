@@ -167,6 +167,55 @@ server {
 N
 }
 
+# Заглушки свои, без чужих названий и логотипов и без форм ввода: это обычный сайт, не подделка.
+page() { # page "заголовок вкладки" "стили" "тело"
+  cat >"$DECOY_DIR/index.html" <<H
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>$1</title><style>*{box-sizing:border-box;margin:0;padding:0}body{font:16px/1.6 system-ui,-apple-system,Segoe UI,sans-serif}$2</style></head>
+<body>$3</body></html>
+H
+}
+
+choose_decoy() {
+  mkdir -p "$DECOY_DIR"
+  local c src def=1 name=${SNI%%.*}
+  [ -s "$DECOY_DIR/index.html" ] && def=0
+  cat <<M
+Какую страницу показывать на $SNI?
+  1. Скоро открытие   — тёмная, одна фраза по центру
+  2. Блог             — светлая, несколько заметок
+  3. Портфолио        — фотограф, цветные плитки
+  4. Документация     — боковое меню и текст
+  5. Техработы        — сервис временно недоступен
+  6. Своя страница    — путь к HTML-файлу или папке на этом сервере
+  0. Оставить как есть
+M
+  ask c "Заглушка" "$def" '^[0-6]$'
+  if [ "$c" = 0 ] && [ ! -s "$DECOY_DIR/index.html" ]; then c=1; fi
+  if [ "$c" != 0 ] && [ -s "$DECOY_DIR/index.html" ]; then
+    cp -a "$DECOY_DIR" "$DECOY_DIR.bak.$(date +%s)"
+  fi
+  case $c in
+    1) page "$name — coming soon" 'body{min-height:100vh;display:grid;place-items:center;background:#0f1115;color:#e8e8e8;text-align:center;padding:2rem}h1{font-weight:300;font-size:2.4rem;letter-spacing:.3em;text-transform:uppercase}p{color:#8a909a;margin-top:1rem}' \
+         "<main><h1>$name</h1><p>Something new is on the way.</p></main>" ;;
+    2) page "$name — notes" 'body{background:#faf8f4;color:#2b2b2b;max-width:42rem;margin:auto;padding:3rem 1.2rem}h1{font:600 1.8rem Georgia,serif;border-bottom:2px solid #2b2b2b;padding-bottom:.6rem}article{margin-top:2.4rem}h2{font:600 1.25rem Georgia,serif}small{color:#8a857c}footer{margin-top:3rem;color:#8a857c;font-size:.85rem}' \
+         "<h1>$name · notes</h1><article><h2>A slower morning routine</h2><small>Home</small><p>I stopped checking the phone before coffee. It is a small change, but the first hour of the day now feels twice as long.</p></article><article><h2>Keeping houseplants alive</h2><small>Garden</small><p>Most of mine suffered from too much water, not too little. Now I wait until the top of the soil is dry.</p></article><article><h2>Notes on walking</h2><small>Outdoors</small><p>A route you already know is a good place to think. A new one is a good place to stop thinking.</p></article><footer>Written for fun.</footer>" ;;
+    3) page "$name — photography" 'body{background:#161616;color:#eee;padding:2.5rem 1.2rem;max-width:60rem;margin:auto}h1{font-weight:300;font-size:2rem}p{color:#999}.g{display:grid;grid-template-columns:repeat(auto-fill,minmax(14rem,1fr));gap:.8rem;margin-top:2rem}.g div{aspect-ratio:4/3;border-radius:6px}' \
+         "<h1>$name</h1><p>Landscapes and quiet places.</p><div class=\"g\"><div style=\"background:linear-gradient(160deg,#f2b880,#7d4f6d)\"></div><div style=\"background:linear-gradient(200deg,#8ec5d6,#2f4858)\"></div><div style=\"background:linear-gradient(150deg,#b7c99a,#3f5e45)\"></div><div style=\"background:linear-gradient(180deg,#d9d4cc,#6b6b73)\"></div><div style=\"background:linear-gradient(130deg,#e8a0a0,#4a3b5c)\"></div><div style=\"background:linear-gradient(210deg,#f4d58d,#8c5e34)\"></div></div>" ;;
+    4) page "$name — documentation" 'body{display:flex;flex-wrap:wrap;min-height:100vh;color:#222}nav{background:#f3f5f7;padding:1.5rem;flex:1 0 13rem;max-width:100%}nav b{display:block;margin-bottom:.8rem}nav span{display:block;color:#556;padding:.2rem 0}main{flex:999 1 20rem;padding:2rem;max-width:46rem}h1{font-size:1.7rem}h2{font-size:1.15rem;margin-top:1.8rem}code,pre{background:#f3f5f7;border-radius:4px;padding:.1rem .35rem}pre{padding:1rem;overflow:auto}' \
+         "<nav><b>$name docs</b><span>Introduction</span><span>Installation</span><span>Configuration</span><span>FAQ</span></nav><main><h1>Introduction</h1><p>A small toolkit for organising local files and notes.</p><h2>Installation</h2><pre>unzip toolkit.zip\ncd toolkit</pre><h2>Configuration</h2><p>Settings live in <code>config.ini</code> next to the program.</p></main>" ;;
+    5) page "$name — maintenance" 'body{min-height:100vh;display:grid;place-items:center;background:#eef1f5;color:#24303f;padding:1.5rem}main{background:#fff;border-radius:12px;padding:2.5rem;max-width:30rem;text-align:center;box-shadow:0 8px 30px rgba(0,0,0,.07)}h1{font-size:1.4rem}p{color:#6a7686;margin-top:.8rem}' \
+         "<main><h1>Scheduled maintenance</h1><p>The service is temporarily unavailable while we carry out planned work. Please try again later.</p></main>" ;;
+    6) ask src "Путь к HTML-файлу или папке с index.html"
+       if [ -f "$src" ]; then cp "$src" "$DECOY_DIR/index.html"
+       elif [ -f "$src/index.html" ]; then cp -a "$src/." "$DECOY_DIR/"
+       else die "нет такого файла и нет index.html в папке: $src"; fi ;;
+  esac
+  chmod -R a+rX "$DECOY_DIR"
+  ok "Заглушка готова"
+}
+
 do_nginx() {
   [ -n "$SNI" ] && [ -n "$EMAIL" ] || ask_domain
   local o; o=$(port_owner 80); [ -z "$o" ] || [ "$o" = nginx ] || die "порт 80 занят: $o"
@@ -179,12 +228,7 @@ do_nginx() {
   certbot certonly --standalone -n --agree-tos -m "$EMAIL" -d "$SNI" --keep-until-expiring \
     --pre-hook "systemctl stop nginx" --post-hook "systemctl start nginx" \
     || { systemctl start nginx || true; die "сертификат не выпущен: проверьте DNS и что порт 80 открыт у хостера"; }
-  mkdir -p "$DECOY_DIR"
-  [ -s "$DECOY_DIR/index.html" ] || cat >"$DECOY_DIR/index.html" <<H
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>$SNI</title><style>body{font:16px/1.6 system-ui,sans-serif;max-width:40rem;margin:15vh auto;padding:0 1rem;color:#222}</style></head>
-<body><h1>$SNI</h1><p>We are working on a new version of this site.</p><p>Please check back later.</p></body></html>
-H
+  choose_decoy
   nginx_conf >/etc/nginx/sites-available/decoy
   # после аварийной остановки файл сокета остаётся и мешает запуску
   mkdir -p /etc/systemd/system/nginx.service.d
@@ -194,7 +238,7 @@ H
   nginx -t
   systemctl enable nginx >/dev/null 2>&1
   systemctl restart nginx
-  ok "Сайт-обманка работает. Свою страницу можно положить в $DECOY_DIR"
+  ok "Сайт-обманка работает. Сменить страницу — пункт 10 меню"
 }
 
 do_psiphon() {
@@ -398,6 +442,7 @@ menu() {
   7. Проверить ноду
   8. Логи remnanode
   9. Обновить remnanode
+ 10. Сменить заглушку nginx
   0. Выход
 M
 }
@@ -414,6 +459,7 @@ run_item() {
   pause "Enter — вернуться в меню"
 }
 
+do_decoy() { [ -n "$SNI" ] || ask SNI "Домен ноды" "" "$DOMAIN_RE"; choose_decoy; }
 only_node() { do_docker; do_node; do_check; }
 only_nginx() { do_docker; ask_domain; do_nginx; }
 only_psiphon() { do_docker; do_psiphon; warn "Обновите outbound в панели: создайте профиль заново (пункт 5)."; }
@@ -426,7 +472,7 @@ main() {
   local c
   while :; do
     banner; menu; echo
-    ask c "Выберите пункт" "" '^[0-9]$'
+    ask c "Выберите пункт" "" '^([0-9]|10)$'
     case $c in
       1) run_item do_full ;;
       2) run_item only_node ;;
@@ -437,6 +483,7 @@ main() {
       7) run_item do_check ;;
       8) run_item do_logs ;;
       9) run_item do_update ;;
+      10) run_item do_decoy ;;
       0) exit 0 ;;
     esac
   done
