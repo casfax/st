@@ -119,6 +119,11 @@ port_owner() { ss -tlnpH "( sport = :$1 )" | grep -o 'users:(("[^"]*' | head -1 
 node_up() { [ "$(docker inspect -f '{{.State.Running}}' remnanode 2>/dev/null)" = true ]; }
 
 do_docker() {
+  cat <<T
+Будут установлены (что уже есть, то не переустанавливается):
+  curl, openssl, python3, ca-certificates, ufw, Docker с Compose
+T
+  yes_no "Установить?" y || die "без этих пакетов продолжить нельзя"
   info "Обновляю список пакетов и ставлю нужное…"
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
@@ -293,7 +298,6 @@ T
     [[ $SECRET_KEY =~ ^[A-Za-z0-9+/=_-]{100,}$ ]] && break
     warn "не похоже на SECRET_KEY, скопируйте ещё раз"
   done
-  ask PANEL_IP "IP сервера панели (только ему откроется порт $NODE_PORT)" "$PANEL_IP" "$IP_RE"
   save_answers
   o=$(port_owner 443); [ -z "$o" ] || [[ $o =~ ^(rw-core|xray)$ ]] || die "порт 443 занят: $o"
   mkdir -p "$NODE_DIR" /var/log/remnanode
@@ -329,18 +333,45 @@ C
 }
 
 do_firewall() {
+  if ! yes_no "Настроить файрвол (ufw)?" y; then warn "Правила файрвола не меняю. Проверьте сами, что порты 443, 80 и порт ноды доступны."; return 0; fi
   [ -n "$NODE_PORT" ] || ask NODE_PORT "NODE_PORT" 2222 "$PORT_RE"
-  [ -n "$PANEL_IP" ] || ask PANEL_IP "IP сервера панели" "" "$IP_RE"
+  local ssh_now ssh_ports extra p keep80=y
+  ssh_now=$(sshd -T 2>/dev/null | awk '$1=="port"{print $2}' | tr '\n' ' '); ssh_now=${ssh_now% }
+  [ -n "$ssh_now" ] || die "не удалось определить порт SSH, файрвол не трогаю"
+  echo "Порт SSH (сейчас на сервере: $ssh_now). Текущий открою в любом случае, чтобы вы не потеряли доступ."
+  ask ssh_ports "Порты SSH, через пробел" "$ssh_now" '^[0-9 ]+$'
+  ask PANEL_IP "IP сервера панели (только ему откроется порт $NODE_PORT)" "$PANEL_IP" "$IP_RE"
+  echo "Порт 443 нужен клиентам, открываю всегда."
+  echo "Порт 80 нужен для продления сертификата. Ответите n — буду открывать его только на время продления."
+  yes_no "Держать порт 80 открытым постоянно?" y || keep80=n
+  echo "Другие порты для всех (например 8443 2053). Если не нужны — просто Enter."
+  ask extra "Дополнительные TCP-порты, через пробел" "-" '^(-|[0-9 ]+)$'
+  [ "$extra" = - ] && extra=""
+  for p in $ssh_ports $extra; do [[ $p =~ $PORT_RE ]] || die "неверный порт: $p"; done
   save_answers
-  local ports p
-  ports=$(sshd -T 2>/dev/null | awk '$1=="port"{print $2}')
-  [ -n "$ports" ] || die "не удалось определить порт SSH, файрвол не трогаю"
-  for p in $ports; do ufw allow "$p/tcp" >/dev/null; info "SSH: порт $p открыт"; done
+
+  echo; echo "Будет открыто:"
+  for p in $(printf '%s\n' $ssh_now $ssh_ports | sort -un); do echo "  $p/tcp — SSH, всем"; done
+  echo "  443/tcp — клиенты, всем"
+  echo "  80/tcp — $([ $keep80 = y ] && echo "сертификат, всем" || echo "только на время продления")"
+  echo "  $NODE_PORT/tcp — нода, только $PANEL_IP"
+  for p in $extra; do echo "  $p/tcp — дополнительный, всем"; done
+  yes_no "Применить?" y || { warn "Файрвол не менял"; return 0; }
+
+  for p in $ssh_now $ssh_ports $extra; do ufw allow "$p/tcp" >/dev/null; done
   ufw allow 443/tcp >/dev/null
-  ufw allow 80/tcp >/dev/null
   ufw allow from "$PANEL_IP" to any port "$NODE_PORT" proto tcp >/dev/null
-  if ufw status | grep -q '^Status: active'; then ok "Правила добавлены"; return; fi
-  warn "Файрвол выключен. Если на сервере есть другие службы, их порты закроются."
+  local pre=/etc/letsencrypt/renewal-hooks/pre/ufw80 post=/etc/letsencrypt/renewal-hooks/post/ufw80
+  if [ $keep80 = y ]; then
+    rm -f "$pre" "$post"; ufw allow 80/tcp >/dev/null
+  else
+    mkdir -p "${pre%/*}" "${post%/*}"
+    printf '#!/bin/sh\nufw allow 80/tcp >/dev/null\n' >"$pre"
+    printf '#!/bin/sh\nufw delete allow 80/tcp >/dev/null\n' >"$post"
+    chmod 755 "$pre" "$post"; ufw delete allow 80/tcp >/dev/null 2>&1 || true
+  fi
+  if ufw status | grep -q '^Status: active'; then ok "Правила добавлены"; return 0; fi
+  warn "Файрвол выключен. После включения остальные входящие порты закроются."
   if yes_no "Включить файрвол сейчас?" y; then ufw --force enable >/dev/null; ok "Файрвол включён"; fi
 }
 
@@ -443,6 +474,7 @@ menu() {
   8. Логи remnanode
   9. Обновить remnanode
  10. Сменить заглушку nginx
+ 11. Порты файрвола
   0. Выход
 M
 }
@@ -472,7 +504,7 @@ main() {
   local c
   while :; do
     banner; menu; echo
-    ask c "Выберите пункт" "" '^([0-9]|10)$'
+    ask c "Выберите пункт" "" '^([0-9]|10|11)$'
     case $c in
       1) run_item do_full ;;
       2) run_item only_node ;;
@@ -484,6 +516,7 @@ main() {
       8) run_item do_logs ;;
       9) run_item do_update ;;
       10) run_item do_decoy ;;
+      11) run_item do_firewall ;;
       0) exit 0 ;;
     esac
   done
